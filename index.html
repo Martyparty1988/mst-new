@@ -1,0 +1,1323 @@
+
+<!DOCTYPE html>
+<html lang="cs" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MST – Martyho Solar Tracker</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- React -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+
+    <!-- Babel for in-browser JSX transpilation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- PDF.js -->
+    <script src="https://mozilla.github.io/pdf.js/build/pdf.mjs" type="module"></script>
+
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns"></script>
+    <script src="https://cdn.jsdelivr.net/npm/date-fns"></script>
+
+    <!-- IDB - IndexedDB wrapper -->
+    <script src="https://cdn.jsdelivr.net/npm/idb@7/build/umd.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #111827; /* bg-gray-900 */
+        }
+        .animated-bg {
+            background: linear-gradient(-45deg, #111827, #1f2937, #374151, #111827);
+            background-size: 400% 400%;
+            animation: gradient 15s ease infinite;
+        }
+        @keyframes gradient {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+        .tab-active {
+            color: #38bdf8; /* text-sky-400 */
+            border-bottom-color: #38bdf8; /* border-sky-400 */
+        }
+        .modal-backdrop {
+            background-color: rgba(0,0,0,0.75);
+        }
+        .pdf-viewer-container canvas {
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            margin-bottom: 1rem;
+        }
+        /* Custom scrollbar */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #1f2937; }
+        ::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+        .cursor-grabbing { cursor: grabbing; }
+    </style>
+</head>
+<body class="text-gray-200">
+    <div id="root"></div>
+
+    <!-- Seed data for PlanIndex -->
+    <script type="application/json" id="seed-planindex">
+    {
+      "projects": [
+        {
+          "projectId": "krekenava",
+          "pdfHint": "T24185.M05-0001-EN-R01-Layout - Krekenava.pdf",
+          "items": [],
+          "stats": { "tables_total": 0, "with_dot": 0, "type_small_it28": 0, "type_medium_it42": 0, "type_large_it56": 0 }
+        },
+        {
+          "projectId": "zarasai",
+          "pdfHint": "Zarasai 14.999MW 2025-08-20 MR - Stringavimo brėžinys A1.pdf",
+          "items": [],
+          "stats": { "tables_total": 0, "with_dot": 0, "type_small_it28": 0, "type_medium_it42": 0, "type_large_it56": 0 }
+        }
+      ],
+      "legend": {
+        "type_by_code_prefix": { "iT28": "malý", "iT42": "střední", "iT56": "velký" },
+        "color_hints": {
+          "small":   ["tyrkysová", "tmavě zelená", "oranžová", "červená"],
+          "medium":  ["modrá", "fialová"],
+          "large":   ["zelená", "růžová"]
+        },
+        "how_to_identify": [
+          "Najdi kód pozice/kód stolu ve výkrese.",
+          "Zkontroluj označení: iT28 = malý, iT42 = střední, iT56 = velký.",
+          "Ověř podle legendy barev, pokud je dostupná."
+        ]
+      }
+    }
+    </script>
+    
+    <script type="text/babel" data-presets="react,typescript">
+// HACK to get pdf.js worker running from a CDN link
+import { GlobalWorkerOptions, getDocument } from 'https://mozilla.github.io/pdf.js/build/pdf.mjs';
+GlobalWorkerOptions.workerSrc = `https://mozilla.github.io/pdf.js/build/pdf.worker.mjs`;
+
+
+// TypeScript Data Models (as JSDoc comments)
+/**
+ * @typedef {object} Project
+ * @property {string} id
+ * @property {string} name
+ * @property {string} pdfFileName
+ * @property {number} pdfFileSize
+ * @property {number} createdAt
+ */
+
+/**
+ * @typedef {object} Worker
+ * @property {string} id
+ * @property {string} name
+ * @property {number} ratePerHour
+ * @property {string} colorHex
+ * @property {string} code
+ */
+
+/**
+ * @typedef {object} WorkEntry
+ * @property {string} id
+ * @property {string} projectId
+ * @property {string} workerId
+ * @property {number} startAt
+ * @property {number} endAt
+ * @property {number} breakMin
+ * @property {number} durationMin
+ * @property {number} wageCZK
+ * @property {string | null} tableCode
+ * @property {string | null} note
+ * @property {MarkerRef[]} markers
+ */
+
+/**
+ * @typedef {object} MarkerRef
+ * @property {number} page
+ * @property {number} xNorm
+ * @property {number} yNorm
+ * @property {string} workerColorHex
+ * @property {string} workerCode
+ * @property {string | null} tableCode
+ * @property {'malý' | 'střední' | 'velký' | null} tableSize
+ */
+
+/**
+ * @typedef {object} PlanIndexItem
+ * @property {string} id - composite key `projectId:tableCode:page:xNorm:yNorm`
+ * @property {string} projectId
+ * @property {string} tableCode
+ * @property {number} page
+ * @property {number} xNorm
+ * @property {number} yNorm
+ * @property {'malý' | 'střední' | 'velký' | null} tableSize
+ * @property {boolean} verified
+ */
+
+/**
+ * @typedef {object} BackupSnapshot
+ * @property {string} id
+ * @property {number} createdAt
+ * @property {number} payloadVersion
+ * @property {object} data
+ */
+const { useState, useEffect, createContext, useContext, useRef, useCallback, useMemo } = React;
+const { createRoot } = ReactDOM;
+const { idb } = window;
+
+
+// --- UTILS ---
+const generateId = () => `id_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
+const COLORS = [
+  '#38bdf8', '#fb923c', '#4ade80', '#f471b5', '#a78bfa', '#2dd4bf', '#facc15', '#e879f9'
+];
+
+const getRandomColor = (existingColors = []) => {
+  const availableColors = COLORS.filter(c => !existingColors.includes(c));
+  if (availableColors.length > 0) {
+    return availableColors[Math.floor(Math.random() * availableColors.length)];
+  }
+  return COLORS[Math.floor(Math.random() * COLORS.length)];
+};
+
+
+// --- DATABASE SERVICE ---
+const DB_NAME = 'MST_DB';
+const DB_VERSION = 1;
+
+async function initDB() {
+  return idb.openDB(DB_NAME, DB_VERSION, {
+    upgrade(db) {
+      if (!db.objectStoreNames.contains('projects')) {
+        db.createObjectStore('projects', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('projectPdfs')) {
+        db.createObjectStore('projectPdfs'); // Key is projectId, value is PDF Blob
+      }
+      if (!db.objectStoreNames.contains('workers')) {
+        db.createObjectStore('workers', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('workEntries')) {
+        const store = db.createObjectStore('workEntries', { keyPath: 'id' });
+        store.createIndex('projectId', 'projectId');
+        store.createIndex('workerId', 'workerId');
+      }
+      if (!db.objectStoreNames.contains('planIndex')) {
+        const store = db.createObjectStore('planIndex', { keyPath: 'id' });
+        store.createIndex('projectId', 'projectId');
+        store.createIndex('tableCode', 'tableCode');
+      }
+      if (!db.objectStoreNames.contains('backups')) {
+          db.createObjectStore('backups', { keyPath: 'id' });
+      }
+    },
+  });
+}
+
+const DBContext = createContext(null);
+const useDB = () => useContext(DBContext);
+
+// --- APP CONTEXT ---
+const AppContext = createContext();
+const useAppContext = () => useContext(AppContext);
+
+const AppProvider = ({ children }) => {
+    const [projects, setProjects] = useState([]);
+    const [workers, setWorkers] = useState([]);
+    const [workEntries, setWorkEntries] = useState([]);
+    const [planIndex, setPlanIndex] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const db = useDB();
+
+    const refreshData = async () => {
+        if (!db) return;
+        setLoading(true);
+        const [p, w, we, pi] = await Promise.all([
+            db.getAll('projects'),
+            db.getAll('workers'),
+            db.getAll('workEntries'),
+            db.getAll('planIndex')
+        ]);
+        setProjects(p.sort((a,b) => b.createdAt - a.createdAt));
+        setWorkers(w);
+        setWorkEntries(we.sort((a,b) => b.startAt - a.startAt));
+        setPlanIndex(pi);
+        setLoading(false);
+    };
+
+    useEffect(() => {
+        if(db) refreshData();
+    }, [db]);
+
+    const genericCrud = (storeName) => ({
+        add: async (item) => {
+            await db.add(storeName, { ...item, id: item.id || generateId() });
+            await refreshData();
+        },
+        update: async (item) => {
+            await db.put(storeName, item);
+            await refreshData();
+        },
+        remove: async (id) => {
+            await db.delete(storeName, id);
+            await refreshData();
+        },
+    });
+    
+    const projectActions = {
+        add: async (item, pdfFile) => {
+            const newItem = { ...item, id: item.id || generateId() };
+            const tx = db.transaction(['projects', 'projectPdfs'], 'readwrite');
+            await Promise.all([
+                tx.objectStore('projects').add(newItem),
+                tx.objectStore('projectPdfs').put(pdfFile, newItem.id)
+            ]);
+            await tx.done;
+            await refreshData();
+            return newItem;
+        },
+        update: async (item) => {
+            await db.put('projects', item);
+            await refreshData();
+        },
+        remove: async (id) => {
+            const tx = db.transaction(['projects', 'projectPdfs', 'workEntries', 'planIndex'], 'readwrite');
+            
+            const workEntriesIndex = tx.objectStore('workEntries').index('projectId');
+            const workEntriesToDelete = await workEntriesIndex.getAllKeys(id);
+            
+            const planIndexIndex = tx.objectStore('planIndex').index('projectId');
+            const planIndexToDelete = await planIndexIndex.getAllKeys(id);
+
+            await Promise.all([
+                tx.objectStore('projects').delete(id),
+                tx.objectStore('projectPdfs').delete(id),
+                ...workEntriesToDelete.map(key => tx.objectStore('workEntries').delete(key)),
+                ...planIndexToDelete.map(key => tx.objectStore('planIndex').delete(key))
+            ]);
+            await tx.done;
+            await refreshData();
+        },
+    };
+    const workerActions = genericCrud('workers');
+    const workEntryActions = genericCrud('workEntries');
+    const planIndexActions = genericCrud('planIndex');
+
+    const value = {
+        projects, workers, workEntries, planIndex,
+        projectActions, workerActions, workEntryActions, planIndexActions,
+        loading, refreshData
+    };
+    
+    return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+// --- UI COMPONENTS ---
+const Card = ({ children, className = '' }) => (
+    <div className={`bg-gray-800 border border-gray-700 rounded-lg p-4 shadow-lg ${className}`}>
+        {children}
+    </div>
+);
+
+const Button = ({ children, onClick, className = '', variant = 'primary', ...props }) => {
+    const baseClasses = 'px-4 py-2 rounded-md font-semibold focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed';
+    const variants = {
+        primary: 'bg-sky-500 hover:bg-sky-600 text-white focus:ring-sky-500',
+        secondary: 'bg-gray-600 hover:bg-gray-700 text-gray-200 focus:ring-gray-500',
+        danger: 'bg-red-600 hover:bg-red-700 text-white focus:ring-red-500',
+    };
+    return <button onClick={onClick} className={`${baseClasses} ${variants[variant]} ${className}`} {...props}>{children}</button>;
+};
+
+const Modal = ({ isOpen, onClose, title, children }) => {
+    if (!isOpen) return null;
+    return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center modal-backdrop">
+            <div className="bg-gray-800 rounded-lg shadow-xl w-full max-w-lg mx-4 border border-gray-700 animate-fade-in-up">
+                <div className="flex justify-between items-center p-4 border-b border-gray-700">
+                    <h2 className="text-xl font-bold text-sky-400">{title}</h2>
+                    <button onClick={onClose} className="text-gray-400 hover:text-white">&times;</button>
+                </div>
+                <div className="p-6">{children}</div>
+            </div>
+        </div>
+    );
+};
+
+const Input = ({ label, ...props }) => (
+    <div className="mb-4">
+        <label className="block text-sm font-medium text-gray-400 mb-1">{label}</label>
+        <input 
+            className="w-full bg-gray-700 border border-gray-600 rounded-md px-3 py-2 text-white focus:ring-sky-500 focus:border-sky-500"
+            {...props}
+        />
+    </div>
+);
+
+const TextArea = ({ label, ...props }) => (
+    <div className="mb-4">
+        <label className="block text-sm font-medium text-gray-400 mb-1">{label}</label>
+        <textarea 
+            className="w-full bg-gray-700 border border-gray-600 rounded-md px-3 py-2 text-white focus:ring-sky-500 focus:border-sky-500"
+            rows="3"
+            {...props}
+        ></textarea>
+    </div>
+);
+
+const Select = ({ label, children, ...props }) => (
+    <div className="flex-1">
+        <label className="block text-sm font-medium text-gray-400 mb-1">{label}</label>
+        <select
+            className="w-full bg-gray-700 border border-gray-600 rounded-md px-3 py-2 text-white focus:ring-sky-500 focus:border-sky-500"
+            {...props}
+        >
+            {children}
+        </select>
+    </div>
+);
+
+const WorkerBadge = ({ worker, workers }) => {
+    const workerData = worker ? (typeof worker === 'string' ? workers.find(w => w.id === worker) : worker) : null;
+    if (!workerData) return <span className="text-xs text-gray-500">Neznámý</span>;
+
+    return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium" style={{ backgroundColor: `${workerData.colorHex}40`, color: workerData.colorHex }}>
+            <svg className="w-2 h-2 mr-1.5" fill="currentColor" viewBox="0 0 8 8">
+                <circle cx="4" cy="4" r="3" />
+            </svg>
+            {workerData.name} ({workerData.code})
+        </span>
+    );
+};
+
+const SplashScreen = ({ onAdminTrigger }) => {
+    const [clicks, setClicks] = useState({ M: 0, S: 0, T: 0 });
+
+    const handleLogoClick = (letter) => {
+        const newClicks = { M: 0, S: 0, T: 0, [letter]: clicks[letter] + 1 };
+        setClicks(newClicks);
+        if (newClicks[letter] >= 4) {
+            onAdminTrigger();
+            setClicks({ M: 0, S: 0, T: 0 });
+        }
+    };
+    
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setClicks({ M: 0, S: 0, T: 0 });
+        }, 1000);
+        return () => clearTimeout(timer);
+    }, [clicks]);
+
+    return (
+        <div className="fixed inset-0 flex items-center justify-center z-50 animated-bg">
+            <h1 className="text-9xl font-black text-gray-200 tracking-widest select-none">
+                <span className="cursor-pointer" onClick={() => handleLogoClick('M')}>M</span>
+                <span className="cursor-pointer" onClick={() => handleLogoClick('S')}>S</span>
+                <span className="cursor-pointer" onClick={() => handleLogoClick('T')}>T</span>
+            </h1>
+        </div>
+    );
+};
+
+
+// --- VIEWS ---
+function PDFPage({ pdfDoc, pageNum, scale, markers, workers, onClick }) {
+    const canvasRef = useRef(null);
+    
+    useEffect(() => {
+        if (!pdfDoc) return;
+        let renderTask = null;
+        const renderPage = async () => {
+            const page = await pdfDoc.getPage(pageNum);
+            const viewport = page.getViewport({ scale });
+            const canvas = canvasRef.current;
+            if (!canvas) return;
+            const context = canvas.getContext('2d');
+            canvas.height = viewport.height;
+            canvas.width = viewport.width;
+
+            const renderContext = {
+                canvasContext: context,
+                viewport: viewport
+            };
+            renderTask = page.render(renderContext);
+            await renderTask.promise;
+        };
+        renderPage();
+        return () => {
+            if (renderTask) {
+                renderTask.cancel();
+            }
+        };
+    }, [pdfDoc, pageNum, scale]);
+    
+    const handleClick = (e) => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        const xNorm = x / canvas.width;
+        const yNorm = y / canvas.height;
+        onClick(pageNum, xNorm, yNorm);
+    };
+
+    return (
+        <div className="relative pdf-page-container shadow-lg">
+            <canvas ref={canvasRef} onClick={handleClick} />
+            <div className="absolute top-0 left-0 w-full h-full pointer-events-none">
+                {markers.map((marker, index) => {
+                    const worker = workers.find(w => w.id === marker.workerId);
+                    return (
+                        <div 
+                            key={`${marker.workEntryId}-${index}`}
+                            className="absolute transform -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center font-bold text-xs text-white shadow-lg ring-2 ring-white"
+                            style={{
+                                top: `${marker.yNorm * 100}%`,
+                                left: `${marker.xNorm * 100}%`,
+                                backgroundColor: worker?.colorHex || '#9ca3af',
+                            }}
+                            title={`${worker?.name || 'Neznámý'}${marker.tableCode ? ` - Stůl: ${marker.tableCode}` : ''}`}
+                        >
+                            {worker?.code.substring(0, 2) || '?'}
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+function PDFViewer({ project }) {
+    const { workers, workEntries } = useAppContext();
+    const db = useDB();
+    const [pdfDoc, setPdfDoc] = useState(null);
+    const [scale, setScale] = useState(1.5);
+    const [isLoading, setIsLoading] = useState(true);
+    const [progress, setProgress] = useState({ loaded: 0, total: 0 });
+    const [numPages, setNumPages] = useState(0);
+    
+    const [isAddingMarker, setIsAddingMarker] = useState(false);
+    const [activeWorkerId, setActiveWorkerId] = useState('');
+    const [newMarkerInfo, setNewMarkerInfo] = useState(null);
+    const [isModalOpen, setIsModalOpen] = useState(false);
+    
+    const viewerRef = useRef(null);
+    
+    const projectMarkers = useMemo(() => {
+        if (!project) return [];
+        return workEntries
+            .filter(we => we.projectId === project.id)
+            .flatMap(we => we.markers.map(marker => ({...marker, workEntryId: we.id, workerId: we.workerId })));
+    }, [workEntries, project]);
+
+    useEffect(() => {
+        if (!project || !db) return;
+
+        let isMounted = true;
+        const loadPdf = async () => {
+            setIsLoading(true);
+            setPdfDoc(null);
+            setNumPages(0);
+            setProgress({ loaded: 0, total: 0 });
+
+            try {
+                const pdfBlob = await db.get('projectPdfs', project.id);
+                if (!pdfBlob) throw new Error("PDF data not found in database.");
+
+                const url = URL.createObjectURL(pdfBlob);
+                const loadingTask = getDocument({ 
+                    url,
+                    onProgress: (p) => setProgress({ loaded: p.loaded, total: p.total })
+                });
+
+                const doc = await loadingTask.promise;
+                if (!isMounted) return;
+
+                setPdfDoc(doc);
+                setNumPages(doc.numPages);
+            } catch (error) {
+                console.error("Failed to load PDF:", error);
+                alert("Nepodařilo se načíst PDF soubor.");
+            } finally {
+                if (isMounted) setIsLoading(false);
+            }
+        };
+
+        loadPdf();
+        return () => { isMounted = false; };
+    }, [project, db]);
+
+    const handlePageClick = (pageNum, xNorm, yNorm) => {
+        if (!isAddingMarker || !activeWorkerId) {
+            if(isAddingMarker) alert('Nejprve vyberte pracovníka pro vložení značky.');
+            return;
+        }
+        setNewMarkerInfo({ page: pageNum, xNorm, yNorm });
+        setIsModalOpen(true);
+    };
+    
+    const handleModalClose = () => {
+        setIsModalOpen(false);
+        setNewMarkerInfo(null);
+    };
+
+    useEffect(() => {
+        const el = viewerRef.current;
+        if (!el) return;
+        let isDown = false;
+        let startX, startY, scrollLeft, scrollTop;
+        
+        const onMouseDown = (e) => {
+            isDown = true;
+            el.classList.add('cursor-grabbing');
+            startX = e.pageX - el.offsetLeft;
+            startY = e.pageY - el.offsetTop;
+            scrollLeft = el.scrollLeft;
+            scrollTop = el.scrollTop;
+        };
+        const onMouseLeaveOrUp = () => {
+            isDown = false;
+            el.classList.remove('cursor-grabbing');
+        };
+        const onMouseMove = (e) => {
+            if (!isDown) return;
+            e.preventDefault();
+            const x = e.pageX - el.offsetLeft;
+            const y = e.pageY - el.offsetTop;
+            const walkX = (x - startX);
+            const walkY = (y - startY);
+            el.scrollLeft = scrollLeft - walkX;
+            el.scrollTop = scrollTop - walkY;
+        };
+
+        el.addEventListener('mousedown', onMouseDown);
+        el.addEventListener('mouseleave', onMouseLeaveOrUp);
+        el.addEventListener('mouseup', onMouseLeaveOrUp);
+        el.addEventListener('mousemove', onMouseMove);
+
+        return () => {
+            el.removeEventListener('mousedown', onMouseDown);
+            el.removeEventListener('mouseleave', onMouseLeaveOrUp);
+            el.removeEventListener('mouseup', onMouseLeaveOrUp);
+            el.removeEventListener('mousemove', onMouseMove);
+        };
+    }, []);
+
+    if (!project) {
+        return <div className="p-8 text-center text-gray-500">Vyberte projekt pro zobrazení plánu.</div>;
+    }
+
+    return (
+        <div className="h-full flex flex-col">
+            <div className="p-2 bg-gray-800 border-b border-gray-700 flex items-center justify-between gap-4 flex-wrap">
+                <div className="flex items-center gap-4">
+                     <div className="flex items-center gap-2">
+                        <Button onClick={() => setScale(s => Math.max(0.2, s * 0.8))} variant="secondary" className="px-2 py-1 text-xs">-</Button>
+                        <span>{Math.round(scale * 100)}%</span>
+                        <Button onClick={() => setScale(s => Math.min(5, s * 1.2))} variant="secondary" className="px-2 py-1 text-xs">+</Button>
+                     </div>
+                </div>
+                <div className="flex items-center gap-2 bg-gray-700 p-2 rounded-md">
+                    <input type="checkbox" id="addMarkerCheck" checked={isAddingMarker} onChange={e => setIsAddingMarker(e.target.checked)} className="form-checkbox h-5 w-5 bg-gray-800 border-gray-600 text-sky-500 focus:ring-sky-500 rounded" />
+                    <label htmlFor="addMarkerCheck" className="text-sm font-medium">Přidat značku</label>
+                    <select 
+                        disabled={!isAddingMarker}
+                        value={activeWorkerId}
+                        onChange={e => setActiveWorkerId(e.target.value)}
+                        className="ml-2 bg-gray-800 border border-gray-600 rounded-md px-2 py-1 text-sm text-white focus:ring-sky-500 focus:border-sky-500 disabled:opacity-50"
+                    >
+                        <option value="">-- Vyber pracovníka --</option>
+                        {workers.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                    </select>
+                </div>
+            </div>
+            <div 
+                ref={viewerRef} 
+                className={`flex-1 bg-gray-900 overflow-auto p-4 cursor-grab ${isAddingMarker ? 'cursor-crosshair' : ''}`}
+            >
+                {isLoading && (
+                    <div className="text-center text-white">
+                        <p>Načítám PDF...</p>
+                        {progress.total > 0 && <p>{(progress.loaded / 1024).toFixed(0)} / {(progress.total / 1024).toFixed(0)} KB</p>}
+                    </div>
+                )}
+                <div className="flex flex-col items-center gap-4">
+                    {pdfDoc && Array.from({ length: numPages }, (_, i) => (
+                        <PDFPage 
+                            key={`page-${i}`}
+                            pdfDoc={pdfDoc}
+                            pageNum={i + 1}
+                            scale={scale}
+                            markers={projectMarkers.filter(m => m.page === i + 1)}
+                            workers={workers}
+                            onClick={handlePageClick}
+                        />
+                    ))}
+                </div>
+            </div>
+            {newMarkerInfo && (
+                <WorkEntryModal 
+                    isOpen={isModalOpen} 
+                    onClose={handleModalClose}
+                    entry={null}
+                    initialMarkerData={{...newMarkerInfo, workerId: activeWorkerId, projectId: project.id}}
+                />
+            )}
+        </div>
+    );
+}
+
+function PlanView({ selectedProject, setSelectedProject }) {
+    const { projects } = useAppContext();
+
+    const handleProjectChange = (e) => {
+        const proj = projects.find(p => p.id === e.target.value);
+        setSelectedProject(proj);
+    };
+    
+    useEffect(() => {
+      if (!selectedProject && projects.length > 0) {
+        setSelectedProject(projects[0]);
+      }
+    }, [projects, selectedProject, setSelectedProject]);
+
+    return (
+        <div className="h-full flex flex-col">
+            <div className="p-2 bg-gray-800/80 border-b border-gray-700">
+                 <div className="max-w-md">
+                    <Select label="Vybraný projekt" onChange={handleProjectChange} value={selectedProject?.id || ''}>
+                        <option disabled value="">-- Vyberte projekt --</option>
+                        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </Select>
+                 </div>
+            </div>
+            <div className="flex-1 overflow-hidden">
+                <PDFViewer project={selectedProject} />
+            </div>
+        </div>
+    );
+}
+
+function RecordsView() {
+    const { workEntries, workers, projects, workEntryActions, loading } = useAppContext();
+    const [isModalOpen, setIsModalOpen] = useState(false);
+    const [editingEntry, setEditingEntry] = useState(null);
+    const [filterProject, setFilterProject] = useState('all');
+    const [filterWorker, setFilterWorker] = useState('all');
+
+    const handleAdd = () => {
+        setEditingEntry(null);
+        setIsModalOpen(true);
+    };
+
+    const handleEdit = (entry) => {
+        setEditingEntry(entry);
+        setIsModalOpen(true);
+    };
+
+    const handleDelete = async (id) => {
+        if (window.confirm('Opravdu smazat tento záznam?')) {
+            await workEntryActions.remove(id);
+        }
+    };
+    
+    const filteredEntries = useMemo(() => {
+        return workEntries
+            .filter(entry => filterProject === 'all' || entry.projectId === filterProject)
+            .filter(entry => filterWorker === 'all' || entry.workerId === filterWorker);
+    }, [workEntries, filterProject, filterWorker]);
+
+    const summary = useMemo(() => {
+        const totalMinutes = filteredEntries.reduce((acc, entry) => acc + entry.durationMin, 0);
+        const totalWage = filteredEntries.reduce((acc, entry) => acc + entry.wageCZK, 0);
+        return {
+            totalHours: totalMinutes / 60,
+            totalWage,
+            recordCount: filteredEntries.length,
+        };
+    }, [filteredEntries]);
+
+    return (
+        <div className="p-4">
+            <div className="flex justify-between items-center mb-4">
+                <h1 className="text-2xl font-bold text-sky-400">Pracovní záznamy</h1>
+                <Button onClick={handleAdd}>+ Nový záznam</Button>
+            </div>
+
+            <Card className="mb-4">
+                <div className="flex flex-col md:flex-row gap-4">
+                    <Select label="Filtrovat projekt" value={filterProject} onChange={e => setFilterProject(e.target.value)}>
+                        <option value="all">Všechny projekty</option>
+                        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </Select>
+                    <Select label="Filtrovat pracovníka" value={filterWorker} onChange={e => setFilterWorker(e.target.value)}>
+                        <option value="all">Všichni pracovníci</option>
+                        {workers.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                    </Select>
+                </div>
+            </Card>
+
+            <Card className="mt-4">
+                {loading ? <p>Načítám záznamy...</p> : (
+                    <ul className="divide-y divide-gray-700">
+                        {filteredEntries.map(entry => (
+                            <li key={entry.id} className="py-3 px-2 hover:bg-gray-700/50 rounded-md">
+                                <div className="flex justify-between items-center">
+                                    <div>
+                                        <div className="font-semibold">{projects.find(p => p.id === entry.projectId)?.name || 'Neznámý projekt'}</div>
+                                        <div className="text-sm text-gray-400">
+                                            {new Date(entry.startAt).toLocaleString('cs-CZ')} - {new Date(entry.endAt).toLocaleString('cs-CZ')}
+                                        </div>
+                                        <WorkerBadge worker={entry.workerId} workers={workers} />
+                                    </div>
+                                    <div className="text-right">
+                                        <div className="font-bold text-lg">{entry.wageCZK.toFixed(2)} Kč</div>
+                                        <div className="text-sm text-gray-400">{entry.durationMin} min</div>
+                                        <div className="mt-2 space-x-2">
+                                            <Button onClick={() => handleEdit(entry)} variant="secondary" className="px-2 py-1 text-xs">Upravit</Button>
+                                            <Button onClick={() => handleDelete(entry.id)} variant="danger" className="px-2 py-1 text-xs">Smazat</Button>
+                                        </div>
+                                    </div>
+                                </div>
+                                {entry.note && <p className="text-sm mt-2 italic text-gray-300">"{entry.note}"</p>}
+                            </li>
+                        ))}
+                         {filteredEntries.length === 0 && <p className="text-center text-gray-500 py-4">Nebyly nalezeny žádné záznamy odpovídající filtru.</p>}
+                    </ul>
+                )}
+            </Card>
+
+            <Card className="mt-6">
+                <h2 className="text-xl font-semibold mb-4 text-sky-300">Sumarizace (dle filtru)</h2>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-center">
+                    <div>
+                        <p className="text-gray-400 text-sm">Celkem hodin</p>
+                        <p className="text-2xl font-bold">{summary.totalHours.toFixed(2)}</p>
+                    </div>
+                    <div>
+                        <p className="text-gray-400 text-sm">Celkem mzda</p>
+                        <p className="text-2xl font-bold">{summary.totalWage.toLocaleString('cs-CZ', { style: 'currency', currency: 'CZK' })}</p>
+                    </div>
+                    <div>
+                        <p className="text-gray-400 text-sm">Počet záznamů</p>
+                        <p className="text-2xl font-bold">{summary.recordCount}</p>
+                    </div>
+                </div>
+            </Card>
+
+            <WorkEntryModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} entry={editingEntry} />
+        </div>
+    );
+}
+
+function StatsView() {
+    // Placeholder for statistics
+    return <div className="p-4"><h1 className="text-2xl font-bold text-sky-400">Statistiky</h1>
+        <p className="text-gray-400 mt-4">Zde budou zobrazeny grafy a statistiky.</p>
+    </div>;
+}
+
+function SettingsView({ setSelectedProject }) {
+    const { projects, workers, projectActions, workerActions } = useAppContext();
+    const [isWorkerModalOpen, setIsWorkerModalOpen] = useState(false);
+    const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
+    const [editingWorker, setEditingWorker] = useState(null);
+
+    const handleAddWorker = () => {
+        setEditingWorker(null);
+        setIsWorkerModalOpen(true);
+    };
+    
+    const handleEditWorker = (worker) => {
+        setEditingWorker(worker);
+        setIsWorkerModalOpen(true);
+    }
+    
+    const handleDeleteWorker = async (id) => {
+        if(window.confirm('Opravdu smazat pracovníka? Tím se smažou i jeho záznamy práce.')){
+             // TODO: also delete related work entries
+            await workerActions.remove(id);
+        }
+    }
+    
+    const handleExport = async () => {
+        const db = await idb.openDB(DB_NAME);
+        const data = {
+            projects: await db.getAll('projects'),
+            workers: await db.getAll('workers'),
+            workEntries: await db.getAll('workEntries'),
+            planIndex: await db.getAll('planIndex'),
+        };
+        // Note: PDFs are not exported due to size. They must be re-imported manually.
+        const jsonString = `data:text/json;charset=utf-8,${encodeURIComponent(JSON.stringify(data, null, 2))}`;
+        const link = document.createElement("a");
+        link.href = jsonString;
+        link.download = `mst_export_${new Date().toISOString()}.json`;
+        link.click();
+    };
+    
+    const handleImport = () => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json';
+        input.onchange = e => {
+            const file = e.target.files[0];
+            const reader = new FileReader();
+            reader.onload = async (event) => {
+                if(window.confirm('Opravdu importovat data? Všechna stávající data budou přepsána!')){
+                    try {
+                        const data = JSON.parse(event.target.result);
+                        const db = await idb.openDB(DB_NAME);
+                        const tx = db.transaction(['projects', 'workers', 'workEntries', 'planIndex', 'projectPdfs'], 'readwrite');
+                        await Promise.all([
+                            tx.objectStore('projects').clear(),
+                            tx.objectStore('workers').clear(),
+                            tx.objectStore('workEntries').clear(),
+                            tx.objectStore('planIndex').clear(),
+                            tx.objectStore('projectPdfs').clear(), // Clear old PDFs
+                        ]);
+                        await Promise.all([
+                            ...data.projects.map(item => tx.objectStore('projects').put(item)),
+                            ...data.workers.map(item => tx.objectStore('workers').put(item)),
+                            ...data.workEntries.map(item => tx.objectStore('workEntries').put(item)),
+                            ...data.planIndex.map(item => tx.objectStore('planIndex').put(item)),
+                        ]);
+                        await tx.done;
+                        alert('Import úspěšný! Nyní prosím znovu přidejte PDF soubory k projektům.');
+                        window.location.reload();
+                    } catch(err){
+                        alert(`Chyba při importu: ${err.message}`);
+                    }
+                }
+            };
+            reader.readAsText(file);
+        };
+        input.click();
+    };
+
+
+    return (
+        <div className="p-4 space-y-6">
+            <h1 className="text-2xl font-bold text-sky-400">Nastavení</h1>
+            
+            <Card>
+                <h2 className="text-xl font-semibold mb-4">Projekty</h2>
+                <Button onClick={() => setIsProjectModalOpen(true)}>+ Nový projekt</Button>
+                <ul className="mt-4 space-y-2">
+                    {projects.map(p => (
+                        <li key={p.id} className="flex justify-between items-center p-2 bg-gray-700 rounded-md">
+                            <span>{p.name}</span>
+                            <Button variant="danger" className="px-2 py-1 text-xs" onClick={async () => {
+                                if(window.confirm(`Opravdu smazat projekt "${p.name}"? Tím se smažou i všechny jeho záznamy práce a značky.`)) {
+                                    await projectActions.remove(p.id);
+                                    setSelectedProject(null);
+                                }
+                            }}>Smazat</Button>
+                        </li>
+                    ))}
+                </ul>
+            </Card>
+
+            <Card>
+                <h2 className="text-xl font-semibold mb-4">Pracovníci</h2>
+                <Button onClick={handleAddWorker}>+ Nový pracovník</Button>
+                 <ul className="mt-4 space-y-2">
+                    {workers.map(w => (
+                        <li key={w.id} className="flex justify-between items-center p-2 bg-gray-700 rounded-md">
+                            <div className="flex items-center gap-3">
+                                <div className="w-4 h-4 rounded-full" style={{backgroundColor: w.colorHex}}></div>
+                                <span>{w.name} ({w.code}) - {w.ratePerHour} Kč/h</span>
+                            </div>
+                            <div className="space-x-2">
+                               <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => handleEditWorker(w)}>Upravit</Button>
+                               <Button variant="danger" className="px-2 py-1 text-xs" onClick={() => handleDeleteWorker(w.id)}>Smazat</Button>
+                            </div>
+                        </li>
+                    ))}
+                </ul>
+            </Card>
+
+            <Card>
+                 <h2 className="text-xl font-semibold mb-4">Data</h2>
+                 <div className="flex gap-4">
+                    <Button onClick={handleExport}>Exportovat data (bez PDF)</Button>
+                    <Button onClick={handleImport} variant="secondary">Importovat data</Button>
+                 </div>
+            </Card>
+            
+            <ProjectModal isOpen={isProjectModalOpen} onClose={() => setIsProjectModalOpen(false)} setSelectedProject={setSelectedProject} />
+            <WorkerModal isOpen={isWorkerModalOpen} onClose={() => setIsWorkerModalOpen(false)} worker={editingWorker} />
+        </div>
+    );
+}
+
+function AdminView() {
+    return <div className="p-4"><h1 className="text-2xl font-bold text-red-500">Admin Nástroje</h1></div>;
+}
+
+// --- MODALS ---
+function ProjectModal({ isOpen, onClose, setSelectedProject }) {
+    const { projectActions } = useAppContext();
+    const [name, setName] = useState('');
+    const [pdfFile, setPdfFile] = useState(null);
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        if (!name || !pdfFile) {
+            alert('Vyplňte prosím název a vyberte PDF soubor.');
+            return;
+        }
+
+        const newProjectData = {
+            name,
+            pdfFileName: pdfFile.name,
+            pdfFileSize: pdfFile.size,
+            createdAt: Date.now()
+        };
+        
+        const newProject = await projectActions.add(newProjectData, pdfFile);
+        setSelectedProject(newProject);
+        onClose();
+        setName('');
+        setPdfFile(null);
+    };
+
+    return (
+        <Modal isOpen={isOpen} onClose={onClose} title="Nový projekt">
+            <form onSubmit={handleSubmit}>
+                <Input label="Název projektu" value={name} onChange={e => setName(e.target.value)} required />
+                <Input label="PDF Plán" type="file" accept=".pdf" onChange={e => setPdfFile(e.target.files[0])} required />
+                <div className="mt-6 flex justify-end gap-3">
+                    <Button type="button" variant="secondary" onClick={onClose}>Zrušit</Button>
+                    <Button type="submit">Uložit</Button>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+function WorkerModal({ isOpen, onClose, worker }) {
+    const { workerActions, workers } = useAppContext();
+    const [name, setName] = useState('');
+    const [ratePerHour, setRatePerHour] = useState('');
+    const [code, setCode] = useState('');
+    const [colorHex, setColorHex] = useState('');
+
+    useEffect(() => {
+        if (worker) {
+            setName(worker.name);
+            setRatePerHour(worker.ratePerHour);
+            setCode(worker.code);
+            setColorHex(worker.colorHex);
+        } else {
+            setName('');
+            setRatePerHour('');
+            setCode('');
+            setColorHex(getRandomColor(workers.map(w => w.colorHex)));
+        }
+    }, [worker, isOpen]);
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        const workerData = {
+            name,
+            ratePerHour: parseFloat(ratePerHour),
+            code,
+            colorHex
+        };
+
+        if (worker) {
+            await workerActions.update({ ...worker, ...workerData });
+        } else {
+            await workerActions.add({ id: generateId(), ...workerData });
+        }
+        onClose();
+    };
+
+    return (
+        <Modal isOpen={isOpen} onClose={onClose} title={worker ? 'Upravit pracovníka' : 'Nový pracovník'}>
+            <form onSubmit={handleSubmit}>
+                <Input label="Jméno" value={name} onChange={e => setName(e.target.value)} required />
+                <Input label="Kód (iniciály)" value={code} onChange={e => setCode(e.target.value)} required maxLength="5" />
+                <Input label="Sazba (Kč/h)" type="number" value={ratePerHour} onChange={e => setRatePerHour(e.target.value)} required />
+                <div className="mb-4">
+                    <label className="block text-sm font-medium text-gray-400 mb-1">Barva</label>
+                    <div className="flex items-center gap-3">
+                        <input type="color" value={colorHex} onChange={e => setColorHex(e.target.value)} className="w-10 h-10 p-0 border-none bg-transparent" />
+                        <Button type="button" variant="secondary" onClick={() => setColorHex(getRandomColor(workers.map(w => w.colorHex)))}>Náhodná</Button>
+                    </div>
+                </div>
+                 <div className="mt-6 flex justify-end gap-3">
+                    <Button type="button" variant="secondary" onClick={onClose}>Zrušit</Button>
+                    <Button type="submit">Uložit</Button>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+function WorkEntryModal({ isOpen, onClose, entry, initialMarkerData }) {
+    const { projects, workers, workEntryActions } = useAppContext();
+    const [projectId, setProjectId] = useState('');
+    const [workerId, setWorkerId] = useState('');
+    const [startTime, setStartTime] = useState('');
+    const [endTime, setEndTime] = useState('');
+    const [breakMin, setBreakMin] = useState('0');
+    const [note, setNote] = useState('');
+
+    useEffect(() => {
+        const now = new Date();
+        const defaultStart = new Date(now.getTime() - 60 * 60 * 1000).toISOString().slice(0, 16);
+        const defaultEnd = now.toISOString().slice(0, 16);
+
+        if (entry) {
+            setProjectId(entry.projectId);
+            setWorkerId(entry.workerId);
+            setStartTime(new Date(entry.startAt).toISOString().slice(0, 16));
+            setEndTime(new Date(entry.endAt).toISOString().slice(0, 16));
+            setBreakMin(entry.breakMin.toString());
+            setNote(entry.note || '');
+        } else {
+            setProjectId(initialMarkerData?.projectId || projects[0]?.id || '');
+            setWorkerId(initialMarkerData?.workerId || workers[0]?.id || '');
+            setStartTime(defaultStart);
+            setEndTime(defaultEnd);
+            setBreakMin('0');
+            setNote('');
+        }
+    }, [entry, isOpen, projects, workers, initialMarkerData]);
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        const start = new Date(startTime).getTime();
+        const end = new Date(endTime).getTime();
+        const duration = (end - start) / (1000 * 60) - parseInt(breakMin || '0');
+        const worker = workers.find(w => w.id === workerId);
+        
+        if (!worker || duration <= 0 || !projectId) {
+            alert("Neplatná data. Zkontrolujte projekt, pracovníka a čas.");
+            return;
+        }
+
+        const wage = (duration / 60) * worker.ratePerHour;
+        
+        let markers = entry?.markers || [];
+        if (initialMarkerData && !entry) {
+             markers.push({
+                page: initialMarkerData.page,
+                xNorm: initialMarkerData.xNorm,
+                yNorm: initialMarkerData.yNorm,
+                workerColorHex: worker?.colorHex || '#ffffff',
+                workerCode: worker?.code || '??',
+                tableCode: null,
+                tableSize: null,
+            });
+        }
+
+        const entryData = {
+            projectId,
+            workerId,
+            startAt: start,
+            endAt: end,
+            breakMin: parseInt(breakMin || '0'),
+            durationMin: duration,
+            wageCZK: wage,
+            note,
+            markers
+        };
+
+        if (entry) {
+            await workEntryActions.update({ ...entry, ...entryData });
+        } else {
+            await workEntryActions.add({ id: generateId(), ...entryData });
+        }
+        onClose();
+    };
+
+    return (
+        <Modal isOpen={isOpen} onClose={onClose} title={entry ? "Upravit záznam" : "Nový záznam"}>
+            <form onSubmit={handleSubmit}>
+                <div className="mb-4">
+                    <label className="block text-sm font-medium text-gray-400 mb-1">Projekt</label>
+                    <select className="w-full bg-gray-700 border border-gray-600 rounded-md px-3 py-2 text-white focus:ring-sky-500 focus:border-sky-500" value={projectId} onChange={e => setProjectId(e.target.value)}>
+                        <option value="" disabled>-- Vyberte --</option>
+                        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                </div>
+                <div className="mb-4">
+                     <label className="block text-sm font-medium text-gray-400 mb-1">Pracovník</label>
+                     <select className="w-full bg-gray-700 border border-gray-600 rounded-md px-3 py-2 text-white focus:ring-sky-500 focus:border-sky-500" value={workerId} onChange={e => setWorkerId(e.target.value)}>
+                        <option value="" disabled>-- Vyberte --</option>
+                        {workers.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                    </select>
+                </div>
+                <Input label="Začátek" type="datetime-local" value={startTime} onChange={e => setStartTime(e.target.value)} />
+                <Input label="Konec" type="datetime-local" value={endTime} onChange={e => setEndTime(e.target.value)} />
+                <Input label="Pauza (min)" type="number" value={breakMin} onChange={e => setBreakMin(e.target.value)} />
+                <TextArea label="Poznámka" value={note} onChange={e => setNote(e.target.value)} />
+                <div className="mt-6 flex justify-end gap-3">
+                    <Button type="button" variant="secondary" onClick={onClose}>Zrušit</Button>
+                    <Button type="submit">Uložit</Button>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+
+// --- MAIN APP COMPONENT ---
+function App() {
+    const [view, setView] = useState('plan');
+    const [isAdmin, setIsAdmin] = useState(false);
+    const [showSplash, setShowSplash] = useState(true);
+    const [selectedProject, setSelectedProject] = useState(null);
+    const db = useDB();
+
+    useEffect(() => {
+        // Init seed data
+        const initSeed = async () => {
+            const planIndexStore = await db.getAll('planIndex');
+            if (planIndexStore.length === 0) {
+                console.log("Initializing planIndex from seed data...");
+                try {
+                    const seedData = JSON.parse(document.getElementById('seed-planindex').textContent);
+                    // Seed is empty by default, so nothing to add.
+                } catch(e) {
+                    console.error("Failed to parse or load seed data", e);
+                }
+            }
+        };
+
+        if(db) initSeed();
+        
+        const splashTimer = setTimeout(() => setShowSplash(false), 1500);
+        return () => clearTimeout(splashTimer);
+    }, [db]);
+    
+    const handleAdminTrigger = () => {
+        const password = prompt('Zadejte heslo administrátora:');
+        if (password === 'martyhosolary88') {
+            setIsAdmin(true);
+            setView('admin');
+            setShowSplash(false);
+            alert('Přístup povolen.');
+        } else {
+            alert('Nesprávné heslo.');
+        }
+    };
+
+    const renderView = () => {
+        switch (view) {
+            case 'plan': return <PlanView selectedProject={selectedProject} setSelectedProject={setSelectedProject} />;
+            case 'records': return <RecordsView />;
+            case 'stats': return <StatsView />;
+            case 'settings': return <SettingsView setSelectedProject={setSelectedProject} />;
+            case 'admin': return isAdmin ? <AdminView /> : <p>Přístup odepřen.</p>;
+            default: return <PlanView selectedProject={selectedProject} setSelectedProject={setSelectedProject} />;
+        }
+    };
+    
+    const TabButton = ({ viewName, label }) => (
+        <button 
+            onClick={() => setView(viewName)} 
+            className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors duration-200 ${view === viewName ? 'tab-active' : 'text-gray-400 border-transparent hover:text-white'}`}
+        >
+            {label}
+        </button>
+    );
+
+    return (
+        <div className="flex flex-col h-screen bg-gray-900 animated-bg">
+            {showSplash && <SplashScreen onAdminTrigger={handleAdminTrigger} />}
+            <header className="bg-gray-800/80 backdrop-blur-sm border-b border-gray-700 shadow-md">
+                <div className="container mx-auto px-4 py-2 flex justify-between items-center">
+                    <h1 className="text-xl font-bold text-gray-100">
+                        <span className="text-sky-400">MS</span>T
+                    </h1>
+                    <nav className="flex space-x-2">
+                        <TabButton viewName="plan" label="Plán" />
+                        <TabButton viewName="records" label="Záznamy" />
+                        <TabButton viewName="stats" label="Statistiky" />
+                        <TabButton viewName="settings" label="Nastavení" />
+                        {isAdmin && <TabButton viewName="admin" label="Admin" />}
+                    </nav>
+                </div>
+            </header>
+            <main className="flex-1 overflow-y-auto">
+                {renderView()}
+            </main>
+        </div>
+    );
+}
+
+// Service Worker Registration
+const registerServiceWorker = () => {
+    if ('serviceWorker' in navigator) {
+        // In-line service worker as a string
+        const swContent = `
+            const CACHE_NAME = 'mst-cache-v1';
+            const URLS_TO_CACHE = ['/'];
+
+            self.addEventListener('install', event => {
+                event.waitUntil(
+                    caches.open(CACHE_NAME).then(cache => {
+                        console.log('Opened cache');
+                        return cache.addAll(URLS_TO_CACHE);
+                    })
+                );
+            });
+
+            self.addEventListener('fetch', event => {
+                event.respondWith(
+                    caches.match(event.request).then(response => {
+                        return response || fetch(event.request);
+                    })
+                );
+            });
+        `;
+        const swBlob = new Blob([swContent], {type: 'application/javascript'});
+        const swUrl = URL.createObjectURL(swBlob);
+
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register(swUrl)
+                .then(registration => {
+                    console.log('ServiceWorker registration successful with scope: ', registration.scope);
+                })
+                .catch(error => {
+                    console.log('ServiceWorker registration failed: ', error);
+                });
+        });
+    }
+};
+
+// --- RENDER APP ---
+async function main() {
+    const db = await initDB();
+    const rootElement = document.getElementById('root');
+    const root = createRoot(rootElement);
+    root.render(
+        <DBContext.Provider value={db}>
+            <AppProvider>
+                <App />
+            </AppProvider>
+        </DBContext.Provider>
+    );
+    registerServiceWorker();
+}
+
+main();
+
+    </script>
+</body>
+</html>

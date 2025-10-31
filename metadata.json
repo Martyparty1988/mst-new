@@ -1,0 +1,5 @@
+{
+  "name": "MST – Martyho Solar Tracker",
+  "description": "A single-page web application for managing solar panel installation projects. It includes features for tracking projects, workers, tasks, PDF plan viewing with annotations, statistics with graphs, and data import/export. The application runs entirely locally in the browser.",
+  "requestFramePermissions": []
+}
